@@ -30,6 +30,48 @@ PROMPT = "$ "
 FALLBACK_NETWORK = "192.168.1.0/24"
 
 
+TERMINAL_WATERMARK = Path(__file__).with_name("terminal_watermark.png")
+PAD = 12
+MAX_LINES = 2000
+COLOURS = {"dim": DIM, "err": ERR}
+
+
+class Terminal(tk.Canvas):
+    """Scrolling text output drawn on a canvas, so a faint picture can sit behind it.
+
+    Shows the newest lines that fit. Text cannot be selected here.
+    """
+
+    def __init__(self, master: tk.Misc, font: tkfont.Font) -> None:
+        super().__init__(master, bg=BG, highlightthickness=0, borderwidth=0)
+        self.font = font
+        self.line_height = font.metrics("linespace") + 2
+        self.lines: list[tuple[str, str | None]] = []
+        self.picture: tk.PhotoImage | None = None
+        try:
+            self.picture = tk.PhotoImage(file=str(TERMINAL_WATERMARK))
+        except tk.TclError:
+            pass  # no picture file: plain black terminal
+        self.bind("<Configure>", lambda _e: self.redraw())
+
+    def write(self, text: str, tag: str | None = None) -> None:
+        self.lines.extend((line, tag) for line in text.splitlines())
+        del self.lines[:-MAX_LINES]
+        self.redraw()
+
+    def redraw(self) -> None:
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        if self.picture is not None:
+            self.create_image(width // 2, height // 2, image=self.picture)
+        rows = max(1, (height - 2 * PAD) // self.line_height)
+        for row, (line, tag) in enumerate(self.lines[-rows:]):
+            self.create_text(
+                PAD, PAD + row * self.line_height, text=line, anchor="nw",
+                font=self.font, fill=COLOURS.get(tag, FG),
+            )
+
+
 class ScannerWindow:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -46,13 +88,7 @@ class ScannerWindow:
         mono.configure(family=_monospace_family(), size=13)
         self.mono = mono
 
-        self.output = tk.Text(
-            root, bg=BG, fg=FG, font=mono, insertbackground=FG,
-            relief="flat", borderwidth=0, padx=12, pady=10, wrap="none",
-            selectbackground=DIM, state="disabled",
-        )
-        self.output.tag_configure("dim", foreground=DIM)
-        self.output.tag_configure("err", foreground=ERR)
+        self.output = Terminal(root, font=mono)
         self.output.pack(fill="both", expand=True)
 
         bar = tk.Frame(root, bg=BG)
@@ -86,10 +122,7 @@ class ScannerWindow:
         return button
 
     def write(self, text: str, tag: str | None = None) -> None:
-        self.output.configure(state="normal")
-        self.output.insert("end", text, tag or ())
-        self.output.see("end")
-        self.output.configure(state="disabled")
+        self.output.write(text, tag)
 
     def start_scan(self) -> None:
         if self.busy:

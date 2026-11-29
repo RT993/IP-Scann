@@ -11,10 +11,7 @@ import math
 import time
 import tkinter as tk
 from collections.abc import Callable
-from pathlib import Path
 from tkinter import font as tkfont
-
-WATERMARK = Path(__file__).with_name("splash_watermark.png")
 
 BG = "#0b1220"
 CYAN = "#22f0ff"
@@ -76,13 +73,6 @@ class Splash:
         family = _mono_family()
         self.title_font = tkfont.Font(family=family, size=24, weight="bold")
         self.sub_font = tkfont.Font(family=family, size=12)
-
-        # Faded radar picture behind everything. Optional: no file, no picture.
-        self.watermark = None
-        try:
-            self.watermark = tk.PhotoImage(file=str(WATERMARK))
-        except tk.TclError:
-            pass
         self.start = time.monotonic()
         self.tick()
 
@@ -91,8 +81,6 @@ class Splash:
             return
         t = time.monotonic() - self.start
         self.canvas.delete("all")
-        if self.watermark is not None:
-            self.canvas.create_image(0, 0, image=self.watermark, anchor="nw")
         self._rings(t)
         self._crosshair(t)
         theta = (t / SWEEP_PERIOD) * 2 * math.pi if t > 0.5 else None
