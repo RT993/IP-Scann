@@ -10,31 +10,57 @@ import argparse
 import ipaddress
 import os
 import socket
+import re
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from ipaddress import IPv4Address
 
+import netinfo
+
 MAX_HOSTS = 4096  # guard against accidentally scanning huge networks
 DEFAULT_TIMEOUT = 1.0
 DEFAULT_WORKERS = 64
 
-GREEN = "\033[32m"
-DIM = "\033[2m"
+GREEN = "\033[38;5;117m"  # light blue (256-colour index 117)
+DIM = "\033[38;5;26m"  # dark blue (256-colour index 26)
 RESET = "\033[0m"
 
 
-def parse_targets(spec: str) -> list[IPv4Address]:
-    """Return the hosts named by ``spec`` (a single IPv4 address or a CIDR network).
+def range_hosts(spec: str) -> list[IPv4Address]:
+    """Hosts in a range such as '192.168.1.100-110' or '192.168.1.100-192.168.1.110'.
 
-    Raises ValueError for invalid input or networks larger than MAX_HOSTS.
+    The end can be just the last octet. Both ends are included.
+    """
+    start_text, _, end_text = spec.partition("-")
+    start = ipaddress.IPv4Address(start_text.strip())
+    end_text = end_text.strip()
+    if "." not in end_text:  # only the last octet was given
+        end_text = ".".join(str(start).split(".")[:3] + [end_text])
+    end = ipaddress.IPv4Address(end_text)
+    if int(end) < int(start):
+        raise ValueError(f"range end {end} is before start {start}")
+    if int(end) - int(start) + 1 > MAX_HOSTS:
+        raise ValueError(f"{int(end) - int(start) + 1} hosts is more than the limit of {MAX_HOSTS}")
+    return [IPv4Address(n) for n in range(int(start), int(end) + 1)]
+
+
+def parse_targets(spec: str) -> list[IPv4Address]:
+    """Return the hosts named by ``spec``.
+
+    ``spec`` can be a single IPv4 address, a CIDR network (192.168.1.0/24) or
+    a range (192.168.1.100-110). Raises ValueError for invalid input or more
+    than MAX_HOSTS hosts.
     """
     try:
         if "/" in spec:
             network = ipaddress.IPv4Network(spec, strict=False)
             hosts = list(network.hosts()) or [network.network_address]
+        elif "-" in spec:
+            hosts = range_hosts(spec)
         else:
             hosts = [ipaddress.IPv4Address(spec)]
     except ipaddress.AddressValueError as exc:
@@ -72,6 +98,32 @@ def is_up(ip: IPv4Address, timeout: float = DEFAULT_TIMEOUT) -> bool:
     return result.returncode == 0
 
 
+PING_TIME_RE = re.compile(r"time[=<]\s*([\d.]+)\s*ms")
+
+
+def ping_time(ip: IPv4Address, timeout: float = DEFAULT_TIMEOUT) -> float | None:
+    """Round-trip time to ``ip`` in milliseconds, or None if it does not reply."""
+    try:
+        result = subprocess.run(
+            ping_command(ip, timeout),
+            capture_output=True, text=True, timeout=timeout + 2, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = PING_TIME_RE.search(result.stdout)
+    return float(match.group(1)) if match else None
+
+
+def measure_latency(
+    ips: Iterable[IPv4Address], timeout: float = DEFAULT_TIMEOUT, workers: int = DEFAULT_WORKERS
+) -> dict[str, float]:
+    """Ping time in ms for each of ``ips`` that replies, keyed by IP text."""
+    ips = list(ips)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        times = list(pool.map(lambda ip: ping_time(ip, timeout), ips))
+    return {str(ip): t for ip, t in zip(ips, times) if t is not None}
+
+
 def lookup_name(ip: IPv4Address) -> str:
     """Reverse-DNS name for ``ip``, or an empty string if none is known."""
     try:
@@ -84,14 +136,24 @@ def scan(
     targets: Iterable[IPv4Address],
     timeout: float = DEFAULT_TIMEOUT,
     workers: int = DEFAULT_WORKERS,
+    stop: threading.Event | None = None,
 ) -> Iterator[tuple[IPv4Address, str]]:
-    """Yield ``(ip, hostname)`` for each live host, in completion order."""
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    """Yield ``(ip, hostname)`` for each live host, in completion order.
+
+    If ``stop`` is set, pings that have not started yet are cancelled and the
+    generator ends early.
+    """
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
         futures = {pool.submit(is_up, ip, timeout): ip for ip in targets}
         for future in as_completed(futures):
+            if stop is not None and stop.is_set():
+                break
             ip = futures[future]
             if future.result():
                 yield ip, lookup_name(ip)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def colour_enabled() -> bool:
@@ -123,12 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     print(paint(f"$ ipscan {args.target}", DIM))
     print(f"scanning {len(targets)} address(es)...")
     started = time.monotonic()
-    found = 0
+    found: list[tuple[IPv4Address, str]] = []
     try:
         for ip, name in scan(targets, args.timeout, args.workers):
-            found += 1
-            label = f"  {name}" if name else ""
-            print(paint(f"{str(ip):<16} up{label}", GREEN))
+            found.append((ip, name))
     except KeyboardInterrupt:
         print(paint("\ninterrupted", DIM), file=sys.stderr)
         return 130
@@ -136,8 +196,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ipscan: error: {exc}", file=sys.stderr)
         return 1
 
+    found = sorted(found)
+    latencies = measure_latency([ip for ip, _ in found], args.timeout, args.workers)
+    infos = netinfo.gather(found, latencies=latencies)
+    print(paint(netinfo.HEADER, DIM))
+    for info in infos:
+        print(paint(netinfo.format_row(info), GREEN))
+
     elapsed = time.monotonic() - started
-    print(paint(f"done: {found} up of {len(targets)} in {elapsed:.1f}s", DIM))
+    print(paint(f"done: {len(found)} up of {len(targets)} in {elapsed:.1f}s", DIM))
     return 0
 
 
