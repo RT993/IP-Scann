@@ -23,8 +23,8 @@ import netinfo
 import splash
 
 BG = "#000000"
-FG = "#33ff33"
-DIM = "#2a7a2a"
+FG = "#8fd8ff"  # light blue text
+DIM = "#2f5fb3"  # dark blue text
 ERR = "#ff5555"
 PROMPT = "$ "
 FALLBACK_NETWORK = "192.168.1.0/24"

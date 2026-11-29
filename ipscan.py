@@ -24,8 +24,8 @@ MAX_HOSTS = 4096  # guard against accidentally scanning huge networks
 DEFAULT_TIMEOUT = 1.0
 DEFAULT_WORKERS = 64
 
-GREEN = "\033[32m"
-DIM = "\033[2m"
+GREEN = "\033[38;5;117m"  # light blue (256-colour index 117)
+DIM = "\033[38;5;26m"  # dark blue (256-colour index 26)
 RESET = "\033[0m"
 
 
