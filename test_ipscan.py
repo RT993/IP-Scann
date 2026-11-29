@@ -94,3 +94,19 @@ def test_invalid_range_is_rejected(spec):
 def test_range_over_limit_is_rejected():
     with pytest.raises(ValueError, match="limit"):
         ipscan.parse_targets("10.0.0.0-10.0.20.0")
+
+
+def test_ping_time_is_read_from_output(monkeypatch):
+    class Done:
+        stdout = "64 bytes from 10.0.0.1: icmp_seq=0 ttl=64 time=12.345 ms\n"
+
+    monkeypatch.setattr(ipscan.subprocess, "run", lambda *a, **k: Done())
+    assert ipscan.ping_time(ipaddress.IPv4Address("10.0.0.1")) == 12.345
+
+
+def test_ping_time_none_without_reply(monkeypatch):
+    class Done:
+        stdout = "Request timeout for icmp_seq 0\n"
+
+    monkeypatch.setattr(ipscan.subprocess, "run", lambda *a, **k: Done())
+    assert ipscan.ping_time(ipaddress.IPv4Address("10.0.0.1")) is None

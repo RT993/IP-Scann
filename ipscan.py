@@ -10,6 +10,7 @@ import argparse
 import ipaddress
 import os
 import socket
+import re
 import subprocess
 import sys
 import threading
@@ -97,6 +98,32 @@ def is_up(ip: IPv4Address, timeout: float = DEFAULT_TIMEOUT) -> bool:
     return result.returncode == 0
 
 
+PING_TIME_RE = re.compile(r"time[=<]\s*([\d.]+)\s*ms")
+
+
+def ping_time(ip: IPv4Address, timeout: float = DEFAULT_TIMEOUT) -> float | None:
+    """Round-trip time to ``ip`` in milliseconds, or None if it does not reply."""
+    try:
+        result = subprocess.run(
+            ping_command(ip, timeout),
+            capture_output=True, text=True, timeout=timeout + 2, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = PING_TIME_RE.search(result.stdout)
+    return float(match.group(1)) if match else None
+
+
+def measure_latency(
+    ips: Iterable[IPv4Address], timeout: float = DEFAULT_TIMEOUT, workers: int = DEFAULT_WORKERS
+) -> dict[str, float]:
+    """Ping time in ms for each of ``ips`` that replies, keyed by IP text."""
+    ips = list(ips)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        times = list(pool.map(lambda ip: ping_time(ip, timeout), ips))
+    return {str(ip): t for ip, t in zip(ips, times) if t is not None}
+
+
 def lookup_name(ip: IPv4Address) -> str:
     """Reverse-DNS name for ``ip``, or an empty string if none is known."""
     try:
@@ -170,7 +197,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ipscan: error: {exc}", file=sys.stderr)
         return 1
 
-    infos = netinfo.gather(sorted(found), before, netinfo.traffic_bytes())
+    found = sorted(found)
+    latencies = measure_latency([ip for ip, _ in found], args.timeout, args.workers)
+    infos = netinfo.gather(
+        found, before, netinfo.traffic_bytes(),
+        latencies=latencies, names=netinfo.load_names(), mdns=True,
+    )
     print(paint(netinfo.HEADER, DIM))
     for info in infos:
         print(paint(netinfo.format_row(info), GREEN))

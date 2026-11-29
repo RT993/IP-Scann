@@ -130,6 +130,9 @@ class ScannerWindow:
         spec = self.entry.get().strip()
         if not spec:
             return
+        if spec.lower().startswith("name "):
+            self.name_device(spec[5:].strip())
+            return
         try:
             targets = ipscan.parse_targets(spec)
         except ValueError as exc:
@@ -144,6 +147,20 @@ class ScannerWindow:
         threading.Thread(
             target=self._worker, args=(targets, self.stop_event), daemon=True
         ).start()
+
+    def name_device(self, text: str) -> None:
+        """Handle 'name <ip> <new name>': save the name for a device from the last scan."""
+        ip, _, new_name = text.partition(" ")
+        new_name = new_name.strip()
+        if not ip or not new_name:
+            self.write("usage: name <ip> <name>   e.g. name 192.168.1.18 Living room TV\n", "err")
+            return
+        match = next((info for info in self.last_results if info.ip == ip), None)
+        if match is None or match.mac == netinfo.UNKNOWN:
+            self.write(f"{ip} is not in the last scan with a known MAC. Scan first.\n", "err")
+            return
+        netinfo.save_name(match.mac, new_name)
+        self.write(f"saved name '{new_name}' for {ip} ({match.mac}). Scan again to see it.\n", "dim")
 
     def stop_scan(self) -> None:
         if self.busy and not self.stop_event.is_set():
@@ -174,7 +191,11 @@ class ScannerWindow:
         found = []
         try:
             found = sorted(ipscan.scan(targets, stop=stop))
-            infos = netinfo.gather(found, before, netinfo.traffic_bytes())
+            latencies = ipscan.measure_latency([ip for ip, _ in found])
+            infos = netinfo.gather(
+                found, before, netinfo.traffic_bytes(),
+                latencies=latencies, names=netinfo.load_names(), mdns=True,
+            )
             self.last_results = infos
             self.events.put(("hit", netinfo.HEADER + "\n"))
             for info in infos:

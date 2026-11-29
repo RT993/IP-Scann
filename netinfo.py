@@ -4,6 +4,9 @@ For each live host this gives:
 
 * its MAC address, read from the system ARP table (filled by the ping sweep),
 * its vendor ("maker"), looked up from the MAC's OUI prefix,
+* a guess at its type (phone, TV, printer...), from the vendor,
+* its name: a name you saved, else its DNS or mDNS name,
+* its ping time in milliseconds,
 * its traffic in MB.
 
 Traffic caveat: a normal computer only sees the packets addressed to it. It
@@ -17,10 +20,13 @@ Standard library only.
 from __future__ import annotations
 
 import csv
+import json
 import re
 import socket
+import struct
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
@@ -62,6 +68,47 @@ OUI_VENDORS = {
     "F0:18:98": "Apple",
 }
 
+# Device type guesses: (text found in the vendor name, type). First match wins.
+# These are guesses from the maker only; a phone and a laptop from the same
+# maker look the same here.
+KIND_RULES = [
+    ("raspberry", "small computer"),
+    ("sony interactive", "game console"),
+    ("nintendo", "game console"),
+    ("amazon", "speaker / TV stick"),
+    ("roku", "TV stick"),
+    ("sonos", "speaker"),
+    ("samsung", "phone / TV"),
+    ("google", "phone / speaker"),
+    ("xiaomi", "phone / gadget"),
+    ("huawei", "phone"),
+    ("oneplus", "phone"),
+    ("apple", "Apple device"),
+    ("microsoft", "PC / console"),
+    ("intel", "PC"),
+    ("realtek", "PC"),
+    ("hewlett", "printer / PC"),
+    ("hp inc", "printer / PC"),
+    ("canon", "printer"),
+    ("epson", "printer"),
+    ("brother", "printer"),
+    ("nest", "thermostat / camera"),
+    ("philips", "smart light"),
+    ("espressif", "smart device"),
+    ("freebox", "router"),
+    ("tp-link", "router / smart plug"),
+    ("netgear", "router"),
+    ("cisco", "network gear"),
+    ("ubiquiti", "network gear"),
+    ("vmware", "virtual machine"),
+    ("virtualbox", "virtual machine"),
+    ("hyper-v", "virtual machine"),
+]
+PRIVATE_MAC_KIND = "phone / laptop"
+
+NAMES_FILE = Path.home() / ".ipscan-names.json"  # names you give devices
+MDNS_ADDR = ("224.0.0.251", 5353)
+
 
 @dataclass
 class HostInfo:
@@ -69,6 +116,8 @@ class HostInfo:
     name: str = ""
     mac: str = UNKNOWN
     vendor: str = UNKNOWN
+    kind: str = UNKNOWN
+    ping: str = NOT_AVAILABLE
     traffic: str = NOT_AVAILABLE
 
 
@@ -136,6 +185,111 @@ def vendor_for(mac: str) -> str:
         # Locally administered bit set: a random or virtual MAC.
         return "private/random MAC"
     return _load_oui().get(mac[:8].replace(":", "").upper(), UNKNOWN)
+
+
+def guess_kind(vendor: str) -> str:
+    """A rough device type from the vendor name."""
+    if vendor == UNKNOWN:
+        return UNKNOWN
+    if vendor == "private/random MAC":
+        return PRIVATE_MAC_KIND
+    lowered = vendor.lower()
+    for text, kind in KIND_RULES:
+        if text in lowered:
+            return kind
+    return UNKNOWN
+
+
+def load_names(path: Path = NAMES_FILE) -> dict[str, str]:
+    """Names you gave devices, keyed by normalized MAC. Empty if none saved."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {normalize_mac(mac): str(name) for mac, name in data.items()}
+
+
+def save_name(mac: str, name: str, path: Path = NAMES_FILE) -> None:
+    """Remember ``name`` for the device with ``mac``."""
+    names = load_names(path)
+    names[normalize_mac(mac)] = name
+    path.write_text(json.dumps(names, indent=2), encoding="utf-8")
+
+
+def _read_name(data: bytes, offset: int) -> tuple[str, int]:
+    """Read a DNS name (with compression pointers). Returns (name, next offset)."""
+    labels: list[str] = []
+    end: int | None = None
+    hops = 0
+    while True:
+        if offset >= len(data) or hops > 50:
+            raise ValueError("bad DNS name")
+        length = data[offset]
+        if length & 0xC0 == 0xC0:  # compression pointer
+            if end is None:
+                end = offset + 2
+            offset = ((length & 0x3F) << 8) | data[offset + 1]
+            hops += 1
+            continue
+        if length == 0:
+            offset += 1
+            break
+        labels.append(data[offset + 1: offset + 1 + length].decode("utf-8", "replace"))
+        offset += 1 + length
+    return ".".join(labels), (end if end is not None else offset)
+
+
+def build_ptr_query(ip: str) -> bytes:
+    """An mDNS reverse-lookup question for ``ip``, asking for a unicast reply."""
+    labels = ip.split(".")[::-1] + ["in-addr", "arpa"]
+    qname = b"".join(bytes([len(label)]) + label.encode() for label in labels) + b"\x00"
+    header = struct.pack(">HHHHHH", 0, 0, 1, 0, 0, 0)
+    question = struct.pack(">HH", 12, 0x8001)  # PTR, class IN, top bit = unicast reply
+    return header + qname + question
+
+
+def parse_ptr_records(data: bytes) -> list[tuple[str, str]]:
+    """(owner name, target) for each PTR answer in an mDNS response."""
+    if len(data) < 12:
+        return []
+    _id, flags, qdcount, ancount, nscount, arcount = struct.unpack(">HHHHHH", data[:12])
+    if not flags & 0x8000:  # not a response
+        return []
+    records: list[tuple[str, str]] = []
+    offset = 12
+    try:
+        for _ in range(qdcount):
+            _, offset = _read_name(data, offset)
+            offset += 4
+        for _ in range(ancount + nscount + arcount):
+            owner, offset = _read_name(data, offset)
+            rtype, _cls, _ttl, rdlength = struct.unpack(">HHIH", data[offset: offset + 10])
+            offset += 10
+            if rtype == 12:  # PTR
+                target, _ = _read_name(data, offset)
+                records.append((owner, target))
+            offset += rdlength
+    except (ValueError, struct.error, IndexError):
+        pass
+    return records
+
+
+def mdns_name(ip: str, timeout: float = 0.7) -> str:
+    """The device's name from mDNS, or '' if it does not answer."""
+    reverse = ".".join(ip.split(".")[::-1]) + ".in-addr.arpa"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.sendto(build_ptr_query(ip), MDNS_ADDR)
+            data, _ = sock.recvfrom(9000)
+    except OSError:
+        return ""
+    for owner, target in parse_ptr_records(data):
+        if owner.lower().rstrip(".") == reverse:
+            return target.removesuffix(".local").strip(".")
+    return ""
 
 
 def local_addresses() -> dict[str, str]:
@@ -242,13 +396,28 @@ def gather(
     found: list[tuple[IPv4Address, str]],
     before: tuple[int, int] | None,
     after: tuple[int, int] | None,
+    latencies: dict[str, float] | None = None,
+    names: dict[str, str] | None = None,
+    mdns: bool = False,
 ) -> list[HostInfo]:
-    """Build a HostInfo for each live host. Call after the ping sweep."""
+    """Build a HostInfo for each live host. Call after the ping sweep.
+
+    ``latencies`` maps IP text to ping time in ms, ``names`` maps MAC to a name
+    you saved, and ``mdns`` asks devices without a DNS name for their mDNS name.
+    """
+    latencies = latencies or {}
+    names = names or {}
     arp = arp_table()
     mine = local_addresses()
     moved_mb = None
     if before and after:
         moved_mb = ((after[0] + after[1]) - (before[0] + before[1])) / 1_000_000
+
+    mdns_names: dict[str, str] = {}
+    if mdns:
+        unnamed = [str(ip) for ip, name in found if not name]
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            mdns_names = dict(zip(unnamed, pool.map(mdns_name, unnamed)))
 
     infos = []
     for ip, name in found:
@@ -259,16 +428,30 @@ def gather(
         else:
             mac = arp.get(ip_text, UNKNOWN)
             traffic = NOT_AVAILABLE
+        vendor = vendor_for(mac)
+        latency = latencies.get(ip_text)
         infos.append(
-            HostInfo(ip=ip_text, name=name, mac=mac, vendor=vendor_for(mac), traffic=traffic)
+            HostInfo(
+                ip=ip_text,
+                name=names.get(mac) or name or mdns_names.get(ip_text, ""),
+                mac=mac,
+                vendor=vendor,
+                kind=guess_kind(vendor),
+                ping=f"{latency:.1f} ms" if latency is not None else NOT_AVAILABLE,
+                traffic=traffic,
+            )
         )
     return infos
 
 
-HEADER = f"{'IP':<16}{'MAC':<20}{'VENDOR':<26}{'TRAFFIC':<16}NAME"  # VENDOR_WIDTH cols
-
-
 VENDOR_WIDTH = 26
+KIND_WIDTH = 20
+PING_WIDTH = 10
+TRAFFIC_WIDTH = 12
+HEADER = (
+    f"{'IP':<16}{'MAC':<20}{'VENDOR':<{VENDOR_WIDTH}}{'TYPE':<{KIND_WIDTH}}"
+    f"{'PING':<{PING_WIDTH}}{'TRAFFIC':<{TRAFFIC_WIDTH}}NAME"
+)
 
 
 def _fit(text: str, width: int) -> str:
@@ -281,5 +464,6 @@ def _fit(text: str, width: int) -> str:
 def format_row(info: HostInfo) -> str:
     return (
         f"{info.ip:<16}{info.mac:<20}{_fit(info.vendor, VENDOR_WIDTH)}"
-        f"{info.traffic:<16}{info.name}".rstrip()
+        f"{_fit(info.kind, KIND_WIDTH)}{info.ping:<{PING_WIDTH}}"
+        f"{info.traffic:<{TRAFFIC_WIDTH}}{info.name}".rstrip()
     )
