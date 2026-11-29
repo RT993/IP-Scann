@@ -3,6 +3,16 @@ A simple IP scanner with a terminal-style interface.
 
 ## Usage
 
+Window (tkinter, standard library):
+
+```bash
+python3 ipscan_gui.py
+```
+
+Type a host or network at the prompt, press Return. Esc closes the window.
+
+Command line:
+
 ```bash
 python3 ipscan.py 192.168.1.0/24
 python3 ipscan.py 10.0.0.5 --timeout 2 --workers 32
