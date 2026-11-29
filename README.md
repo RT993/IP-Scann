@@ -4,6 +4,8 @@ A network scanner for macOS and Linux with a terminal-style window. It finds the
 live devices on your network and shows each one's IP, MAC address, vendor,
 device type and ping time.
 
+![The scanner window: a scan running, with Scan, Stop and Save CSV buttons](docs/screenshots/window.png)
+
 ## What it shows
 
 | Column | What it is |
