@@ -185,7 +185,6 @@ def main(argv: list[str] | None = None) -> int:
     print(paint(f"$ ipscan {args.target}", DIM))
     print(f"scanning {len(targets)} address(es)...")
     started = time.monotonic()
-    before = netinfo.traffic_bytes()
     found: list[tuple[IPv4Address, str]] = []
     try:
         for ip, name in scan(targets, args.timeout, args.workers):
@@ -199,10 +198,7 @@ def main(argv: list[str] | None = None) -> int:
 
     found = sorted(found)
     latencies = measure_latency([ip for ip, _ in found], args.timeout, args.workers)
-    infos = netinfo.gather(
-        found, before, netinfo.traffic_bytes(),
-        latencies=latencies, names=netinfo.load_names(), mdns=True,
-    )
+    infos = netinfo.gather(found, latencies=latencies)
     print(paint(netinfo.HEADER, DIM))
     for info in infos:
         print(paint(netinfo.format_row(info), GREEN))
