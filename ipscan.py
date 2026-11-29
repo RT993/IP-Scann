@@ -17,6 +17,8 @@ from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from ipaddress import IPv4Address
 
+import netinfo
+
 MAX_HOSTS = 4096  # guard against accidentally scanning huge networks
 DEFAULT_TIMEOUT = 1.0
 DEFAULT_WORKERS = 64
@@ -123,12 +125,11 @@ def main(argv: list[str] | None = None) -> int:
     print(paint(f"$ ipscan {args.target}", DIM))
     print(f"scanning {len(targets)} address(es)...")
     started = time.monotonic()
-    found = 0
+    before = netinfo.traffic_bytes()
+    found: list[tuple[IPv4Address, str]] = []
     try:
         for ip, name in scan(targets, args.timeout, args.workers):
-            found += 1
-            label = f"  {name}" if name else ""
-            print(paint(f"{str(ip):<16} up{label}", GREEN))
+            found.append((ip, name))
     except KeyboardInterrupt:
         print(paint("\ninterrupted", DIM), file=sys.stderr)
         return 130
@@ -136,8 +137,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ipscan: error: {exc}", file=sys.stderr)
         return 1
 
+    infos = netinfo.gather(sorted(found), before, netinfo.traffic_bytes())
+    print(paint(netinfo.HEADER, DIM))
+    for info in infos:
+        print(paint(netinfo.format_row(info), GREEN))
+
     elapsed = time.monotonic() - started
-    print(paint(f"done: {found} up of {len(targets)} in {elapsed:.1f}s", DIM))
+    print(paint(f"done: {len(found)} up of {len(targets)} in {elapsed:.1f}s", DIM))
     return 0
 
 

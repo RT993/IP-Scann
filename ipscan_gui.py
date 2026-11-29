@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 
 import ipscan
+import netinfo
 
 BG = "#000000"
 FG = "#33ff33"
@@ -54,6 +55,12 @@ class ScannerWindow:
         self.entry.insert(0, "192.168.1.0/24")
         self.entry.bind("<Return>", lambda _e: self.start_scan())
         self.entry.focus_set()
+        self.scan_button = tk.Button(
+            bar, text="[ Scan ]", command=self.start_scan, bg=BG, fg=FG,
+            activebackground=DIM, activeforeground=FG, font=mono,
+            relief="flat", highlightthickness=0, borderwidth=0, cursor="hand2",
+        )
+        self.scan_button.pack(side="right", padx=(12, 0))
 
         root.bind("<Escape>", lambda _e: root.destroy())
         self.write(f"{PROMPT}ipscan — type a host or network and press Return\n", "dim")
@@ -84,16 +91,18 @@ class ScannerWindow:
 
     def _worker(self, targets, spec: str) -> None:
         started = time.monotonic()
-        found = 0
+        before = netinfo.traffic_bytes()
+        found = []
         try:
-            for ip, name in ipscan.scan(targets):
-                found += 1
-                label = f"  {name}" if name else ""
-                self.events.put(("hit", f"{str(ip):<16} up{label}\n"))
+            found = sorted(ipscan.scan(targets))
+            infos = netinfo.gather(found, before, netinfo.traffic_bytes())
+            self.events.put(("hit", netinfo.HEADER + "\n"))
+            for info in infos:
+                self.events.put(("hit", netinfo.format_row(info) + "\n"))
         except RuntimeError as exc:
             self.events.put(("err", f"ipscan: error: {exc}\n"))
         elapsed = time.monotonic() - started
-        self.events.put(("done", f"done: {found} up of {len(targets)} in {elapsed:.1f}s\n"))
+        self.events.put(("done", f"done: {len(found)} up of {len(targets)} in {elapsed:.1f}s\n"))
 
     def poll(self) -> None:
         try:
