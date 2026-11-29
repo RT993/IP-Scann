@@ -29,15 +29,37 @@ DIM = "\033[38;5;26m"  # dark blue (256-colour index 26)
 RESET = "\033[0m"
 
 
-def parse_targets(spec: str) -> list[IPv4Address]:
-    """Return the hosts named by ``spec`` (a single IPv4 address or a CIDR network).
+def range_hosts(spec: str) -> list[IPv4Address]:
+    """Hosts in a range such as '192.168.1.100-110' or '192.168.1.100-192.168.1.110'.
 
-    Raises ValueError for invalid input or networks larger than MAX_HOSTS.
+    The end can be just the last octet. Both ends are included.
+    """
+    start_text, _, end_text = spec.partition("-")
+    start = ipaddress.IPv4Address(start_text.strip())
+    end_text = end_text.strip()
+    if "." not in end_text:  # only the last octet was given
+        end_text = ".".join(str(start).split(".")[:3] + [end_text])
+    end = ipaddress.IPv4Address(end_text)
+    if int(end) < int(start):
+        raise ValueError(f"range end {end} is before start {start}")
+    if int(end) - int(start) + 1 > MAX_HOSTS:
+        raise ValueError(f"{int(end) - int(start) + 1} hosts is more than the limit of {MAX_HOSTS}")
+    return [IPv4Address(n) for n in range(int(start), int(end) + 1)]
+
+
+def parse_targets(spec: str) -> list[IPv4Address]:
+    """Return the hosts named by ``spec``.
+
+    ``spec`` can be a single IPv4 address, a CIDR network (192.168.1.0/24) or
+    a range (192.168.1.100-110). Raises ValueError for invalid input or more
+    than MAX_HOSTS hosts.
     """
     try:
         if "/" in spec:
             network = ipaddress.IPv4Network(spec, strict=False)
             hosts = list(network.hosts()) or [network.network_address]
+        elif "-" in spec:
+            hosts = range_hosts(spec)
         else:
             hosts = [ipaddress.IPv4Address(spec)]
     except ipaddress.AddressValueError as exc:
