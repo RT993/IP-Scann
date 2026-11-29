@@ -12,6 +12,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -86,14 +87,24 @@ def scan(
     targets: Iterable[IPv4Address],
     timeout: float = DEFAULT_TIMEOUT,
     workers: int = DEFAULT_WORKERS,
+    stop: threading.Event | None = None,
 ) -> Iterator[tuple[IPv4Address, str]]:
-    """Yield ``(ip, hostname)`` for each live host, in completion order."""
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    """Yield ``(ip, hostname)`` for each live host, in completion order.
+
+    If ``stop`` is set, pings that have not started yet are cancelled and the
+    generator ends early.
+    """
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
         futures = {pool.submit(is_up, ip, timeout): ip for ip in targets}
         for future in as_completed(futures):
+            if stop is not None and stop.is_set():
+                break
             ip = futures[future]
             if future.result():
                 yield ip, lookup_name(ip)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def colour_enabled() -> bool:

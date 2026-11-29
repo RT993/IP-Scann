@@ -66,3 +66,16 @@ def test_format_row_has_all_columns():
     row = netinfo.format_row(info)
     assert "192.168.1.1" in row and "aa:bb:cc:dd:ee:ff" in row
     assert "Apple" in row and "n/a" in row and "router" in row
+
+
+def test_default_network_from_ifconfig(monkeypatch):
+    ifconfig = (
+        "lo0: flags=8049\n\tinet 127.0.0.1 netmask 0xff000000\n"
+        "en0: flags=8863\n\tinet 192.168.1.203 netmask 0xffffff00 broadcast 192.168.1.255\n"
+    )
+
+    class Done:
+        stdout = ifconfig
+
+    monkeypatch.setattr(netinfo.subprocess, "run", lambda *a, **k: Done())
+    assert netinfo.default_network() == "192.168.1.0/24"

@@ -22,7 +22,7 @@ import socket
 import subprocess
 import sys
 from dataclasses import dataclass
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
 UNKNOWN = "unknown"
@@ -179,6 +179,27 @@ def local_addresses() -> dict[str, str]:
     except OSError:
         pass
     return result
+
+
+def default_network() -> str | None:
+    """The private IPv4 network this computer is on, e.g. '192.168.1.0/24'.
+
+    Read from ``ifconfig`` (``inet <ip> netmask 0x<hex>``). Returns None if
+    no private address is found.
+    """
+    try:
+        out = subprocess.run(
+            ["ifconfig"], capture_output=True, text=True, timeout=5, check=False
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for ip, mask_hex in re.findall(r"inet (\d{1,3}(?:\.\d{1,3}){3}) netmask 0x([0-9a-fA-F]+)", out):
+        address = IPv4Address(ip)
+        if not (address.is_private and not address.is_loopback):
+            continue
+        prefix = bin(int(mask_hex, 16)).count("1")
+        return str(IPv4Network(f"{ip}/{prefix}", strict=False))
+    return None
 
 
 def traffic_bytes() -> tuple[int, int] | None:

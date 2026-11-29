@@ -54,3 +54,22 @@ def test_scan_yields_only_live_hosts(monkeypatch):
     monkeypatch.setattr(ipscan, "lookup_name", lambda ip: "box")
     targets = ipscan.parse_targets("10.0.0.0/29")
     assert list(ipscan.scan(targets, workers=4)) == [(ipaddress.IPv4Address("10.0.0.2"), "box")]
+
+
+def test_scan_stops_when_asked(monkeypatch):
+    import threading
+
+    stop = threading.Event()
+    seen = []
+
+    def fake_is_up(ip, timeout):
+        seen.append(ip)
+        stop.set()  # ask for a stop after the first ping finishes
+        return True
+
+    monkeypatch.setattr(ipscan, "is_up", fake_is_up)
+    monkeypatch.setattr(ipscan, "lookup_name", lambda ip: "")
+    targets = ipscan.parse_targets("10.0.0.0/24")
+    results = list(ipscan.scan(targets, workers=1, stop=stop))
+    assert len(results) <= 1
+    assert len(seen) < len(targets)
