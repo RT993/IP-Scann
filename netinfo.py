@@ -278,10 +278,11 @@ def gather(
     return infos
 
 
-VENDOR_WIDTH = 26
-KIND_WIDTH = 20
+MAC_WIDTH = 19
+VENDOR_WIDTH = 23
+KIND_WIDTH = 18
 HEADER = (
-    f"{'IP':<16}{'MAC':<20}{'VENDOR':<{VENDOR_WIDTH}}{'TYPE':<{KIND_WIDTH}}PING"
+    f"{'IP':<16}{'MAC':<{MAC_WIDTH}}{'VENDOR':<{VENDOR_WIDTH}}{'TYPE':<{KIND_WIDTH}}PING"
 )
 
 
@@ -294,6 +295,6 @@ def _fit(text: str, width: int) -> str:
 
 def format_row(info: HostInfo) -> str:
     return (
-        f"{info.ip:<16}{info.mac:<20}{_fit(info.vendor, VENDOR_WIDTH)}"
+        f"{info.ip:<16}{info.mac:<{MAC_WIDTH}}{_fit(info.vendor, VENDOR_WIDTH)}"
         f"{_fit(info.kind, KIND_WIDTH)}{info.ping}"
     ).rstrip()
